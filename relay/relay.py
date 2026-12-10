@@ -12,6 +12,7 @@ Stdlib only. Config via environment:
   PORT                            listen port (default 8787)
   DATA_DIR                        queue/state directory (default ./data)
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -36,6 +37,7 @@ STATE_FILE = DATA_DIR / "state.json"
 SEEN_FILE = DATA_DIR / "seen.json"      # dedup across polls (WeChat retries)
 SENT_FILE = DATA_DIR / "sent_keys.json"  # reply idempotency keys
 MAX_TEXT_BYTES = 2000  # customer-service text limit is 2048 bytes UTF-8
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 lock = threading.Lock()
 _token_cache = {"value": "", "expires_at": 0}
@@ -93,6 +95,43 @@ def send_customer_text(openid, content):
         "msgtype": "text",
         "text": {"content": content},
     }, ensure_ascii=False).encode()
+    req = urllib.request.Request(
+        f"https://api.weixin.qq.com/cgi-bin/message/custom/send?access_token={token}",
+        data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read())
+
+
+def upload_temp_image(image_bytes, filename="image.jpg"):
+    """Upload a temporary image material, return media_id."""
+    token = stable_token()
+    boundary = "----wxrelay" + hashlib.md5(image_bytes[:1024]).hexdigest()
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "jpg"
+    ctype = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
+             "gif": "image/gif"}.get(ext, "image/jpeg")
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="media"; filename="{filename}"\r\n'
+        f"Content-Type: {ctype}\r\n\r\n"
+    ).encode() + image_bytes + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(
+        f"https://api.weixin.qq.com/cgi-bin/media/upload?access_token={token}&type=image",
+        data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read())
+    if "media_id" not in data:
+        raise RuntimeError(f"media upload failed: {data}")
+    return data["media_id"]
+
+
+def send_customer_image(openid, image_bytes, filename="image.jpg"):
+    media_id = upload_temp_image(image_bytes, filename)
+    token = stable_token()
+    body = json.dumps({
+        "touser": openid,
+        "msgtype": "image",
+        "image": {"media_id": media_id},
+    }).encode()
     req = urllib.request.Request(
         f"https://api.weixin.qq.com/cgi-bin/message/custom/send?access_token={token}",
         data=body, headers={"Content-Type": "application/json"})
@@ -204,18 +243,27 @@ class Handler(BaseHTTPRequestHandler):
                          if m.get("id") not in ids]
                 save_json(QUEUE_FILE, queue)
             self._send(200, json.dumps({"ok": True, "remaining": len(queue)}))
-        elif parsed.path == "/api/reply":
+        elif parsed.path in ("/api/reply", "/api/reply-image"):
             if not self._authed():
                 return self._send(401, json.dumps({"error": "unauthorized"}))
             try:
                 payload = json.loads(raw)
-                openid, content = payload["openid"], payload["content"]
+                openid = payload["openid"]
                 idem_key = payload.get("idempotency_key", "")
+                if parsed.path == "/api/reply-image":
+                    image_bytes = base64.b64decode(payload["image_base64"])
+                    filename = payload.get("filename", "image.jpg")
+                    content = None
+                else:
+                    content = payload["content"]
+                    image_bytes = None
             except Exception:
                 return self._send(400, json.dumps({"error": "bad payload"}))
-            if len(content.encode()) > MAX_TEXT_BYTES:
+            if content is not None and len(content.encode()) > MAX_TEXT_BYTES:
                 return self._send(413, json.dumps(
                     {"error": "content too long; split into <=2000-byte chunks"}))
+            if image_bytes is not None and len(image_bytes) > MAX_IMAGE_BYTES:
+                return self._send(413, json.dumps({"error": "image too large"}))
             with lock:
                 if idem_key and idem_key in load_json(SENT_FILE, []):
                     return self._send(200, json.dumps(
@@ -230,7 +278,9 @@ class Handler(BaseHTTPRequestHandler):
                 state[openid] = rec
                 save_json(STATE_FILE, state)
             try:
-                result = send_customer_text(openid, content)
+                result = (send_customer_image(openid, image_bytes, filename)
+                          if image_bytes is not None
+                          else send_customer_text(openid, content))
                 if result.get("errcode", 0) != 0:
                     raise RuntimeError(f"wechat errcode: {result}")
             except Exception as exc:

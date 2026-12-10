@@ -30,7 +30,7 @@ Muse ──POST /api/ack────▶ 中继 (删除已处理消息)
 - 测试号是开发调试用途，无 SLA，微信可能调整或回收。
 - 客服消息规则：访客先发消息后，48 小时内最多回复 5 条；访客再发消息会重置窗口和配额。中继已按此规则限流，发送失败不扣配额。
 - 单条回复上限 2000 字节，长回复需分段，每段占一条配额。
-- 回复目前只支持文本。访客发的图片以 `pic_url` 形式出现在消息里，不自动下载。
+- 回复支持文本和图片（图片经临时素材接口上传，单张上限 8MB）。访客发的图片以 `pic_url` 形式出现在消息里，不自动下载。
 
 ## 你需要准备
 
@@ -129,6 +129,7 @@ docker run -d --name cf-tunnel --restart unless-stopped \
 | `POST /wx` | 微信消息回调，验签后入队并立即返回 `success`；MsgId 持久化去重 |
 | `GET /api/pending` | 返回待处理消息列表，**不清空队列** |
 | `POST /api/reply` | 发送客服文本消息，body：`{"openid", "content", "idempotency_key"}` |
+| `POST /api/reply-image` | 发送客服图片消息，body：`{"openid", "image_base64", "filename", "idempotency_key"}`，中继负责上传临时素材 |
 | `POST /api/ack` | 删除已处理消息，body：`{"ids": [...]}` |
 
 设计要点：

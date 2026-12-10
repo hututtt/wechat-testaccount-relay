@@ -9,8 +9,10 @@ See README.md for the setup walkthrough.
 Usage:
   relay_client.py pending
   relay_client.py reply <openid> <idempotency_key>   (content on stdin)
+  relay_client.py reply-image <openid> <idempotency_key> <image_file>
   relay_client.py ack <id> [id...]
 """
+import base64
 import json
 import os
 import sys
@@ -49,6 +51,14 @@ def main():
         content = sys.stdin.read()
         print(json.dumps(call("/api/reply", {
             "openid": openid, "content": content, "idempotency_key": key,
+        }), ensure_ascii=False))
+    elif cmd == "reply-image":
+        openid, key, path = sys.argv[2], sys.argv[3], sys.argv[4]
+        with open(path, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode()
+        print(json.dumps(call("/api/reply-image", {
+            "openid": openid, "image_base64": encoded,
+            "filename": path.rsplit("/", 1)[-1], "idempotency_key": key,
         }), ensure_ascii=False))
     elif cmd == "ack":
         print(json.dumps(call("/api/ack", {"ids": sys.argv[2:]}), ensure_ascii=False))
