@@ -12,9 +12,13 @@ Usage:
   relay_client.py reply-image <openid> <idempotency_key> <image_file>
   relay_client.py userinfo <openid>
   relay_client.py menu   (create default custom menu)
+  relay_client.py history <openid>        (recent guest conversation)
+  relay_client.py log <openid> <role>     (append turn, content on stdin)
   relay_client.py ack <id> [id...]
 """
 import base64
+import hashlib
+import time
 import json
 import os
 import sys
@@ -75,6 +79,24 @@ def main():
             ]},
         ]}
         print(json.dumps(call("/api/menu", menu), ensure_ascii=False))
+    elif cmd in ("history", "log"):
+        hist_dir = os.path.expanduser(
+            "~/workspace/custom-connectors/custom.wx-relay/guest-history")
+        os.makedirs(hist_dir, exist_ok=True)
+        fname = hashlib.sha256(sys.argv[2].encode()).hexdigest()[:24] + ".jsonl"
+        path = os.path.join(hist_dir, fname)
+        if cmd == "history":
+            turns = []
+            if os.path.exists(path):
+                with open(path) as f:
+                    turns = [json.loads(line) for line in f if line.strip()]
+            print(json.dumps({"turns": turns[-20:]}, ensure_ascii=False))
+        else:
+            turn = {"ts": int(time.time()), "role": sys.argv[3],
+                    "content": sys.stdin.read()[:4000]}
+            with open(path, "a") as f:
+                f.write(json.dumps(turn, ensure_ascii=False) + "\n")
+            print(json.dumps({"ok": True}))
     elif cmd == "ack":
         print(json.dumps(call("/api/ack", {"ids": sys.argv[2:]}), ensure_ascii=False))
     else:
