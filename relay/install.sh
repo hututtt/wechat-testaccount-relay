@@ -24,6 +24,7 @@ WX_SECRET=$WX_SECRET
 WX_TOKEN=$WX_TOKEN
 RELAY_TOKEN=$RELAY_TOKEN
 RELAY_DOMAIN=$RELAY_DOMAIN
+FEATURE_TEXT=我能做的事都在这里啦：\\n1. 聊天问答\\n2. 画图
 EOF
   echo ".env written (mode 600)."
 fi

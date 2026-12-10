@@ -15,6 +15,7 @@ services:
       WX_SECRET: "${WX_SECRET}"
       WX_TOKEN: "${WX_TOKEN}"
       RELAY_TOKEN: "${RELAY_TOKEN}"
+      FEATURE_TEXT: "${FEATURE_TEXT:-}"
       PORT: "8787"
       DATA_DIR: "/app/data"
   caddy:

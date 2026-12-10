@@ -116,7 +116,7 @@ docker run -d --name cf-tunnel --restart unless-stopped \
 3. **安装轮询 hook**：把 `muse/wx-relay-watch.sh` 放到 `~/hooks/scripts/`（改好 `WX_RELAY_BASE`），创建一个每 10 秒轮询的 hook，worker instruction 使用 `muse/guest-worker-prompt.md` 里的提示词（替换称呼占位符）。
 4. **验证**：自己在微信里给测试号发一条「你好」，几十秒内应收到访客模式的回复。
 
-可选增强（已在访客提示词中启用）：访客对话记忆（每位访客最近 20 轮，存 Muse 本地 `guest-history/`，按 openid 哈希命名，不进主人长期记忆）、链接总结、访客提醒（一次性 cron，仍受 48 小时窗口限制）、新访客通知（worker 摘要标记 NEW GUEST + 昵称）、表情包工坊（访客发照片或一句话生成带字表情包）、访客发「功能」列出全部能力。
+可选增强（已在访客提示词中启用）：访客对话记忆（每位访客最近 20 轮，存 Muse 本地 `guest-history/`，按 openid 哈希命名，不进主人长期记忆）、链接总结、访客提醒（一次性 cron，仍受 48 小时窗口限制）、新访客通知（worker 摘要标记 NEW GUEST + 昵称）、表情包工坊（访客发照片或一句话生成带字表情包）、访客发「功能」列出全部能力（列表内容由 `.env` 的 `FEATURE_TEXT` 配置，每个部署者改成自己的功能，用 `\n` 换行；不配置则显示示例文本）。
 
 注意：Cloudflare 会拦截 Python 默认 User-Agent（403 / error 1010），客户端已自带自定义 UA，不要删。
 
