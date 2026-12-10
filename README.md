@@ -132,6 +132,7 @@ docker run -d --name cf-tunnel --restart unless-stopped \
 | `GET /api/pending` | 返回待处理消息列表，**不清空队列** |
 | `POST /api/reply` | 发送客服文本消息，body：`{"openid", "content", "idempotency_key"}` |
 | `POST /api/reply-image` | 发送客服图片消息，body：`{"openid", "image_base64", "filename", "idempotency_key"}`，中继负责上传临时素材 |
+| `POST /api/reply-video` | 发送客服视频消息，body：`{"openid", "video_base64", "filename", "title", "description", "idempotency_key"}`，上限 10MB |
 | `POST /api/ack` | 删除已处理消息，body：`{"ids": [...]}` |
 | `GET /api/userinfo?openid=...` | 获取访客昵称/头像（欢迎语用） |
 | `POST /api/menu` | 创建自定义菜单，body 为微信菜单 JSON |

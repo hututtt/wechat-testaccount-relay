@@ -12,6 +12,7 @@ Usage:
   relay_client.py reply-image <openid> <idempotency_key> <image_file>
   relay_client.py userinfo <openid>
   relay_client.py menu   (create default custom menu)
+  relay_client.py reply-video <openid> <idempotency_key> <video_file> [title]
   relay_client.py history <openid>        (recent guest conversation)
   relay_client.py log <openid> <role>     (append turn, content on stdin)
   relay_client.py ack <id> [id...]
@@ -79,6 +80,16 @@ def main():
             ]},
         ]}
         print(json.dumps(call("/api/menu", menu), ensure_ascii=False))
+    elif cmd == "reply-video":
+        openid, key, path = sys.argv[2], sys.argv[3], sys.argv[4]
+        title = sys.argv[5] if len(sys.argv) > 5 else ""
+        with open(path, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode()
+        print(json.dumps(call("/api/reply-video", {
+            "openid": openid, "video_base64": encoded,
+            "filename": path.rsplit("/", 1)[-1], "title": title,
+            "idempotency_key": key,
+        }), ensure_ascii=False))
     elif cmd in ("history", "log"):
         hist_dir = os.path.expanduser(
             "~/workspace/custom-connectors/custom.wx-relay/guest-history")

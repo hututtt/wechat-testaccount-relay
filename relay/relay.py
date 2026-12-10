@@ -38,6 +38,7 @@ SEEN_FILE = DATA_DIR / "seen.json"      # dedup across polls (WeChat retries)
 SENT_FILE = DATA_DIR / "sent_keys.json"  # reply idempotency keys
 MAX_TEXT_BYTES = 2000  # customer-service text limit is 2048 bytes UTF-8
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_VIDEO_BYTES = 10 * 1024 * 1024
 
 lock = threading.Lock()
 _token_cache = {"value": "", "expires_at": 0}
@@ -154,6 +155,46 @@ def wx_post(path, payload):
     body = json.dumps(payload, ensure_ascii=False).encode()
     req = urllib.request.Request(
         f"https://api.weixin.qq.com{path}{sep}access_token={token}",
+        data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read())
+
+
+def upload_temp_video(video_bytes, filename="video.mp4", title="", description=""):
+    token = stable_token()
+    boundary = "----wxrelay" + hashlib.md5(video_bytes[:1024]).hexdigest()
+    meta = json.dumps({"title": title or "video",
+                       "introduction": description}, ensure_ascii=False)
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="media"; filename="{filename}"\r\n'
+        "Content-Type: video/mp4\r\n\r\n"
+    ).encode() + video_bytes + (
+        f"\r\n--{boundary}\r\n"
+        'Content-Disposition: form-data; name="description"\r\n\r\n'
+        f"{meta}\r\n--{boundary}--\r\n"
+    ).encode()
+    req = urllib.request.Request(
+        f"https://api.weixin.qq.com/cgi-bin/media/upload?access_token={token}&type=video",
+        data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = json.loads(resp.read())
+    if "media_id" not in data:
+        raise RuntimeError(f"video upload failed: {data}")
+    return data["media_id"]
+
+
+def send_customer_video(openid, video_bytes, filename="video.mp4", title="", description=""):
+    media_id = upload_temp_video(video_bytes, filename, title, description)
+    token = stable_token()
+    body = json.dumps({
+        "touser": openid,
+        "msgtype": "video",
+        "video": {"media_id": media_id, "title": title or "video",
+                  "description": description},
+    }, ensure_ascii=False).encode()
+    req = urllib.request.Request(
+        f"https://api.weixin.qq.com/cgi-bin/message/custom/send?access_token={token}",
         data=body, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read())
@@ -295,20 +336,27 @@ class Handler(BaseHTTPRequestHandler):
                          if m.get("id") not in ids]
                 save_json(QUEUE_FILE, queue)
             self._send(200, json.dumps({"ok": True, "remaining": len(queue)}))
-        elif parsed.path in ("/api/reply", "/api/reply-image"):
+        elif parsed.path in ("/api/reply", "/api/reply-image", "/api/reply-video"):
             if not self._authed():
                 return self._send(401, json.dumps({"error": "unauthorized"}))
             try:
                 payload = json.loads(raw)
                 openid = payload["openid"]
                 idem_key = payload.get("idempotency_key", "")
+                image_bytes = video_bytes = None
+                filename = payload.get("filename", "")
+                title = payload.get("title", "")
+                description = payload.get("description", "")
                 if parsed.path == "/api/reply-image":
                     image_bytes = base64.b64decode(payload["image_base64"])
-                    filename = payload.get("filename", "image.jpg")
+                    filename = filename or "image.jpg"
+                    content = None
+                elif parsed.path == "/api/reply-video":
+                    video_bytes = base64.b64decode(payload["video_base64"])
+                    filename = filename or "video.mp4"
                     content = None
                 else:
                     content = payload["content"]
-                    image_bytes = None
             except Exception:
                 return self._send(400, json.dumps({"error": "bad payload"}))
             if content is not None and len(content.encode()) > MAX_TEXT_BYTES:
@@ -316,6 +364,8 @@ class Handler(BaseHTTPRequestHandler):
                     {"error": "content too long; split into <=2000-byte chunks"}))
             if image_bytes is not None and len(image_bytes) > MAX_IMAGE_BYTES:
                 return self._send(413, json.dumps({"error": "image too large"}))
+            if video_bytes is not None and len(video_bytes) > MAX_VIDEO_BYTES:
+                return self._send(413, json.dumps({"error": "video too large"}))
             with lock:
                 if idem_key and idem_key in load_json(SENT_FILE, []):
                     return self._send(200, json.dumps(
@@ -330,9 +380,13 @@ class Handler(BaseHTTPRequestHandler):
                 state[openid] = rec
                 save_json(STATE_FILE, state)
             try:
-                result = (send_customer_image(openid, image_bytes, filename)
-                          if image_bytes is not None
-                          else send_customer_text(openid, content))
+                if video_bytes is not None:
+                    result = send_customer_video(openid, video_bytes, filename,
+                                                 title, description)
+                elif image_bytes is not None:
+                    result = send_customer_image(openid, image_bytes, filename)
+                else:
+                    result = send_customer_text(openid, content)
                 if result.get("errcode", 0) != 0:
                     raise RuntimeError(f"wechat errcode: {result}")
             except Exception as exc:
