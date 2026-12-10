@@ -131,6 +131,8 @@ docker run -d --name cf-tunnel --restart unless-stopped \
 | `POST /api/reply` | 发送客服文本消息，body：`{"openid", "content", "idempotency_key"}` |
 | `POST /api/reply-image` | 发送客服图片消息，body：`{"openid", "image_base64", "filename", "idempotency_key"}`，中继负责上传临时素材 |
 | `POST /api/ack` | 删除已处理消息，body：`{"ids": [...]}` |
+| `GET /api/userinfo?openid=...` | 获取访客昵称/头像（欢迎语用） |
+| `POST /api/menu` | 创建自定义菜单，body 为微信菜单 JSON |
 
 设计要点：
 
@@ -139,7 +141,9 @@ docker run -d --name cf-tunnel --restart unless-stopped \
 - **配额保护**：48 小时 / 5 条在中继侧强制执行；发送失败回滚配额，不白扣。
 - **长度限制**：单条 content 上限 2000 字节，超限返回 413，调用方负责分段。
 
-消息对象字段：`id`、`openid`、`msgtype`、`event`、`content`、`pic_url`、`msgid` 及时间戳。关注/取关等事件也以消息形式入队（`msgtype=event`）。
+消息对象字段：`id`、`openid`、`msgtype`、`event`、`content`、`pic_url`、`recognition`（语音转文字）、`location_x/location_y/label`（位置）、`event_key`（菜单点击）、`msgid` 及时间戳。关注/取关/菜单点击等事件也以消息形式入队（`msgtype=event`）。
+
+自定义菜单：中继更新后运行一次 `relay_client.py menu` 即可创建默认菜单（画图 / 查天气 / 小游戏：笑话、运势、帮助），菜单点击以 `event=CLICK` + `event_key` 入队，worker 按 key 响应。微信侧菜单生效可能有几分钟延迟。
 
 ## 安全须知
 

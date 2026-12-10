@@ -139,6 +139,26 @@ def send_customer_image(openid, image_bytes, filename="image.jpg"):
         return json.loads(resp.read())
 
 
+def wx_get(path):
+    token = stable_token()
+    sep = "&" if "?" in path else "?"
+    req = urllib.request.Request(
+        f"https://api.weixin.qq.com{path}{sep}access_token={token}")
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read())
+
+
+def wx_post(path, payload):
+    token = stable_token()
+    sep = "&" if "?" in path else "?"
+    body = json.dumps(payload, ensure_ascii=False).encode()
+    req = urllib.request.Request(
+        f"https://api.weixin.qq.com{path}{sep}access_token={token}",
+        data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read())
+
+
 def dedup_key(msg):
     if msg.get("msgid"):
         return f"msg:{msg['msgid']}"
@@ -193,6 +213,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(403, "bad signature", "text/plain")
         elif parsed.path == "/healthz":
             self._send(200, json.dumps({"ok": True}))
+        elif parsed.path == "/api/userinfo":
+            if not self._authed():
+                return self._send(401, json.dumps({"error": "unauthorized"}))
+            openid = params.get("openid", [""])[0]
+            if not openid:
+                return self._send(400, json.dumps({"error": "openid required"}))
+            try:
+                info = wx_get(f"/cgi-bin/user/info?openid={openid}&lang=zh_CN")
+                keep = {k: info.get(k) for k in
+                        ("openid", "nickname", "headimgurl", "subscribe", "subscribe_time")}
+                self._send(200, json.dumps(keep, ensure_ascii=False))
+            except Exception as exc:
+                self._send(502, json.dumps({"error": str(exc)}))
         elif parsed.path == "/api/pending":
             if not self._authed():
                 return self._send(401, json.dumps({"error": "unauthorized"}))
@@ -221,16 +254,35 @@ class Handler(BaseHTTPRequestHandler):
                     "event": get("Event"),
                     "content": get("Content"),
                     "pic_url": get("PicUrl"),
+                    "recognition": get("Recognition"),
+                    "media_id": get("MediaId"),
+                    "format": get("Format"),
+                    "location_x": get("Location_X"),
+                    "location_y": get("Location_Y"),
+                    "label": get("Label"),
+                    "event_key": get("EventKey"),
                     "msgid": get("MsgId"),
                     "create_time": get("CreateTime"),
                     "received_at": int(time.time()),
                 }
-                if msg["openid"] and (msg["content"] or msg["msgtype"] in ("image", "event")):
+                if msg["openid"] and (msg["content"] or msg["recognition"] or msg["msgtype"] in ("image", "event", "voice", "location")):
                     enqueue(msg)
             except Exception:
                 pass
             # passive-reply "success" immediately; real reply goes via API
             self._send(200, "success", "text/plain")
+        elif parsed.path == "/api/menu":
+            if not self._authed():
+                return self._send(401, json.dumps({"error": "unauthorized"}))
+            try:
+                menu = json.loads(raw)
+            except Exception:
+                return self._send(400, json.dumps({"error": "bad payload"}))
+            try:
+                result = wx_post("/cgi-bin/menu/create", menu)
+                self._send(200, json.dumps(result, ensure_ascii=False))
+            except Exception as exc:
+                self._send(502, json.dumps({"error": str(exc)}))
         elif parsed.path == "/api/ack":
             if not self._authed():
                 return self._send(401, json.dumps({"error": "unauthorized"}))

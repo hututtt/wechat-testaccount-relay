@@ -10,6 +10,8 @@ Usage:
   relay_client.py pending
   relay_client.py reply <openid> <idempotency_key>   (content on stdin)
   relay_client.py reply-image <openid> <idempotency_key> <image_file>
+  relay_client.py userinfo <openid>
+  relay_client.py menu   (create default custom menu)
   relay_client.py ack <id> [id...]
 """
 import base64
@@ -60,6 +62,19 @@ def main():
             "openid": openid, "image_base64": encoded,
             "filename": path.rsplit("/", 1)[-1], "idempotency_key": key,
         }), ensure_ascii=False))
+    elif cmd == "userinfo":
+        print(json.dumps(call(f"/api/userinfo?openid={sys.argv[2]}"), ensure_ascii=False))
+    elif cmd == "menu":
+        menu = {"button": [
+            {"name": "画图", "type": "click", "key": "DRAW"},
+            {"name": "查天气", "type": "click", "key": "WEATHER"},
+            {"name": "小游戏", "sub_button": [
+                {"name": "讲个笑话", "type": "click", "key": "JOKE"},
+                {"name": "今日运势", "type": "click", "key": "FORTUNE"},
+                {"name": "使用帮助", "type": "click", "key": "HELP"},
+            ]},
+        ]}
+        print(json.dumps(call("/api/menu", menu), ensure_ascii=False))
     elif cmd == "ack":
         print(json.dumps(call("/api/ack", {"ids": sys.argv[2:]}), ensure_ascii=False))
     else:
