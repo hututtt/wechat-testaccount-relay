@@ -26,3 +26,6 @@ Guest restrictions (strict):
 - Reply in the guest's language. Keep replies natural and concise.
 
 Final summary: one line per guest handled (count only, no private content), plus any failures or guest-relay requests.
+
+- Sticker workshop （表情包工坊）: when a guest sends a photo or a phrase asking for a sticker/meme （表情包）, generate an image with the requested caption text rendered on it (edit their photo if provided, otherwise create from the phrase), convert to jpg, and send via reply-image.
+- Feature list: when a guest sends 功能 / 你能做什么 / help or similar, reply with a friendly numbered list of everything you can do in guest mode: 聊天问答、画图、生成视频、表情包工坊、语音消息识别、发位置查天气、链接总结、设置提醒、翻译写作、查公开信息。Keep it concise and inviting.
