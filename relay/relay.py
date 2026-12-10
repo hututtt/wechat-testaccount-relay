@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""WeChat test-account relay for Muse guest entry.
+
+Receives Official Account callbacks, queues inbound messages for Muse to
+poll, and sends replies via the customer-service message API using
+stable_token (isolated from the normal access_token, so existing Qinglong
+template pushes keep working).
+
+Stdlib only. Config via environment:
+  WX_APPID, WX_SECRET, WX_TOKEN   test-account credentials + callback token
+  RELAY_TOKEN                     bearer token Muse uses to poll/reply
+  PORT                            listen port (default 8787)
+  DATA_DIR                        queue/state directory (default ./data)
+"""
+import hashlib
+import hmac
+import json
+import os
+import threading
+import time
+import urllib.request
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+APPID = os.environ.get("WX_APPID", "")
+SECRET = os.environ.get("WX_SECRET", "")
+WX_TOKEN = os.environ.get("WX_TOKEN", "")
+RELAY_TOKEN = os.environ.get("RELAY_TOKEN", "")
+PORT = int(os.environ.get("PORT", "8787"))
+DATA_DIR = Path(os.environ.get("DATA_DIR", "./data"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+QUEUE_FILE = DATA_DIR / "queue.json"
+STATE_FILE = DATA_DIR / "state.json"
+SEEN_FILE = DATA_DIR / "seen.json"      # dedup across polls (WeChat retries)
+SENT_FILE = DATA_DIR / "sent_keys.json"  # reply idempotency keys
+MAX_TEXT_BYTES = 2000  # customer-service text limit is 2048 bytes UTF-8
+
+lock = threading.Lock()
+_token_cache = {"value": "", "expires_at": 0}
+
+
+def load_json(path, default):
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return default
+
+
+def save_json(path, obj):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False))
+    tmp.replace(path)
+
+
+def check_signature(params):
+    sig = params.get("signature", [""])[0]
+    ts = params.get("timestamp", [""])[0]
+    nonce = params.get("nonce", [""])[0]
+    if not (sig and ts and nonce and WX_TOKEN):
+        return False
+    digest = hashlib.sha1("".join(sorted([WX_TOKEN, ts, nonce])).encode()).hexdigest()
+    return hmac.compare_digest(digest, sig)
+
+
+def stable_token():
+    now = time.time()
+    if _token_cache["value"] and now < _token_cache["expires_at"] - 300:
+        return _token_cache["value"]
+    body = json.dumps({
+        "grant_type": "client_credential",
+        "appid": APPID,
+        "secret": SECRET,
+        "force_refresh": False,
+    }).encode()
+    req = urllib.request.Request(
+        "https://api.weixin.qq.com/cgi-bin/stable_token",
+        data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        data = json.loads(resp.read())
+    if "access_token" not in data:
+        raise RuntimeError(f"stable_token failed: {data}")
+    _token_cache["value"] = data["access_token"]
+    _token_cache["expires_at"] = now + int(data.get("expires_in", 7200))
+    return _token_cache["value"]
+
+
+def send_customer_text(openid, content):
+    token = stable_token()
+    body = json.dumps({
+        "touser": openid,
+        "msgtype": "text",
+        "text": {"content": content},
+    }, ensure_ascii=False).encode()
+    req = urllib.request.Request(
+        f"https://api.weixin.qq.com/cgi-bin/message/custom/send?access_token={token}",
+        data=body, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read())
+
+
+def dedup_key(msg):
+    if msg.get("msgid"):
+        return f"msg:{msg['msgid']}"
+    return f"evt:{msg['openid']}:{msg.get('event')}:{msg.get('create_time')}"
+
+
+def enqueue(msg):
+    with lock:
+        seen = load_json(SEEN_FILE, [])
+        key = dedup_key(msg)
+        if key in seen:
+            return False
+        seen.append(key)
+        save_json(SEEN_FILE, seen[-1000:])
+        queue = load_json(QUEUE_FILE, [])
+        msg = {**msg, "id": key}
+        queue.append(msg)
+        save_json(QUEUE_FILE, queue[-500:])
+        state = load_json(STATE_FILE, {})
+        if msg.get("event") == "unsubscribe":
+            state.pop(msg["openid"], None)
+        else:
+            # each inbound interaction opens a fresh 48h/5-message window
+            state[msg["openid"]] = {"window_start": time.time(), "sent": 0}
+        save_json(STATE_FILE, state)
+        return True
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _authed(self):
+        return RELAY_TOKEN and hmac.compare_digest(
+            self.headers.get("Authorization", ""), f"Bearer {RELAY_TOKEN}")
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        params = parse_qs(parsed.query)
+        if parsed.path == "/wx":
+            if check_signature(params):
+                self._send(200, params.get("echostr", [""])[0], "text/plain")
+            else:
+                self._send(403, "bad signature", "text/plain")
+        elif parsed.path == "/healthz":
+            self._send(200, json.dumps({"ok": True}))
+        elif parsed.path == "/api/pending":
+            if not self._authed():
+                return self._send(401, json.dumps({"error": "unauthorized"}))
+            # Do NOT clear here: the poller acks via /api/ack after it has
+            # replied, so a crashed worker redelivers instead of losing mail.
+            with lock:
+                queue = load_json(QUEUE_FILE, [])
+            self._send(200, json.dumps({"messages": queue}, ensure_ascii=False))
+        else:
+            self._send(404, json.dumps({"error": "not found"}))
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        params = parse_qs(parsed.query)
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length) if length else b""
+        if parsed.path == "/wx":
+            if not check_signature(params):
+                return self._send(403, "bad signature", "text/plain")
+            try:
+                root = ET.fromstring(raw)
+                get = lambda tag: (root.findtext(tag) or "").strip()
+                msg = {
+                    "openid": get("FromUserName"),
+                    "msgtype": get("MsgType"),
+                    "event": get("Event"),
+                    "content": get("Content"),
+                    "pic_url": get("PicUrl"),
+                    "msgid": get("MsgId"),
+                    "create_time": get("CreateTime"),
+                    "received_at": int(time.time()),
+                }
+                if msg["openid"] and (msg["content"] or msg["msgtype"] in ("image", "event")):
+                    enqueue(msg)
+            except Exception:
+                pass
+            # passive-reply "success" immediately; real reply goes via API
+            self._send(200, "success", "text/plain")
+        elif parsed.path == "/api/ack":
+            if not self._authed():
+                return self._send(401, json.dumps({"error": "unauthorized"}))
+            try:
+                ids = set(json.loads(raw)["ids"])
+            except Exception:
+                return self._send(400, json.dumps({"error": "bad payload"}))
+            with lock:
+                queue = [m for m in load_json(QUEUE_FILE, [])
+                         if m.get("id") not in ids]
+                save_json(QUEUE_FILE, queue)
+            self._send(200, json.dumps({"ok": True, "remaining": len(queue)}))
+        elif parsed.path == "/api/reply":
+            if not self._authed():
+                return self._send(401, json.dumps({"error": "unauthorized"}))
+            try:
+                payload = json.loads(raw)
+                openid, content = payload["openid"], payload["content"]
+                idem_key = payload.get("idempotency_key", "")
+            except Exception:
+                return self._send(400, json.dumps({"error": "bad payload"}))
+            if len(content.encode()) > MAX_TEXT_BYTES:
+                return self._send(413, json.dumps(
+                    {"error": "content too long; split into <=2000-byte chunks"}))
+            with lock:
+                if idem_key and idem_key in load_json(SENT_FILE, []):
+                    return self._send(200, json.dumps(
+                        {"errcode": 0, "duplicate": True}))
+                state = load_json(STATE_FILE, {})
+                rec = state.get(openid, {"window_start": 0, "sent": 0})
+                if time.time() - rec["window_start"] > 48 * 3600:
+                    return self._send(409, json.dumps({"error": "48h window expired"}))
+                if rec["sent"] >= 5:
+                    return self._send(409, json.dumps({"error": "5-message quota used"}))
+                rec["sent"] += 1  # reserve; rolled back if the send fails
+                state[openid] = rec
+                save_json(STATE_FILE, state)
+            try:
+                result = send_customer_text(openid, content)
+                if result.get("errcode", 0) != 0:
+                    raise RuntimeError(f"wechat errcode: {result}")
+            except Exception as exc:
+                with lock:  # failed send must not burn the 5-message quota
+                    state = load_json(STATE_FILE, {})
+                    if openid in state and state[openid]["sent"] > 0:
+                        state[openid]["sent"] -= 1
+                        save_json(STATE_FILE, state)
+                return self._send(502, json.dumps({"error": str(exc)}))
+            if idem_key:
+                with lock:
+                    sent = load_json(SENT_FILE, [])
+                    sent.append(idem_key)
+                    save_json(SENT_FILE, sent[-1000:])
+            self._send(200, json.dumps(result, ensure_ascii=False))
+        else:
+            self._send(404, json.dumps({"error": "not found"}))
+
+
+if __name__ == "__main__":
+    missing = [n for n, v in [("WX_APPID", APPID), ("WX_SECRET", SECRET),
+                              ("WX_TOKEN", WX_TOKEN), ("RELAY_TOKEN", RELAY_TOKEN)] if not v]
+    if missing:
+        raise SystemExit(f"missing env: {', '.join(missing)}")
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

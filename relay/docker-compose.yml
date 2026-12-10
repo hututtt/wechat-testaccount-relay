@@ -1,0 +1,37 @@
+services:
+  wx-relay:
+    image: python:3.12-slim
+    container_name: wx-relay
+    restart: unless-stopped
+    working_dir: /app
+    command: python relay.py
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./relay.py:/app/relay.py:ro
+      - ./data:/app/data
+    environment:
+      WX_APPID: "${WX_APPID}"
+      WX_SECRET: "${WX_SECRET}"
+      WX_TOKEN: "${WX_TOKEN}"
+      RELAY_TOKEN: "${RELAY_TOKEN}"
+      PORT: "8787"
+      DATA_DIR: "/app/data"
+  caddy:
+    image: caddy:2
+    container_name: wx-relay-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    environment:
+      RELAY_DOMAIN: "${RELAY_DOMAIN}"
+    depends_on:
+      - wx-relay
+volumes:
+  caddy_data:
+  caddy_config:
