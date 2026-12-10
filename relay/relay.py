@@ -39,6 +39,20 @@ SENT_FILE = DATA_DIR / "sent_keys.json"  # reply idempotency keys
 MAX_TEXT_BYTES = 2000  # customer-service text limit is 2048 bytes UTF-8
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_VIDEO_BYTES = 10 * 1024 * 1024
+FEATURE_TEXT = """我能做的事都在这里啦：
+1. 聊天问答：日常聊天、答疑解惑
+2. 画图：按描述生成图片
+3. 生成视频：按描述生成短视频
+4. 表情包工坊：发照片或一句话，生成带字表情包
+5. 语音消息识别：发语音，我转文字理解并回复
+6. 位置查天气：发送位置，回当地天气和附近建议
+7. 链接总结：发文章/网页链接，读完给摘要
+8. 设置提醒：说「明早 8 点提醒我开会」，到点主动发消息
+9. 翻译写作：翻译、润色、写文案、写代码
+10. 查公开信息：联网查新闻、资料等公开内容
+直接发消息试试吧，比如「帮我画只小狗」~"""
+FEATURE_TRIGGERS = {"功能", "你能做什么", "你有什么功能", "help", "菜单"}
+
 
 lock = threading.Lock()
 _token_cache = {"value": "", "expires_at": 0}
@@ -307,7 +321,26 @@ class Handler(BaseHTTPRequestHandler):
                     "received_at": int(time.time()),
                 }
                 if msg["openid"] and (msg["content"] or msg["recognition"] or msg["msgtype"] in ("image", "event", "voice", "location")):
-                    enqueue(msg)
+                    if (msg["msgtype"] == "text"
+                            and msg["content"].strip().lower() in FEATURE_TRIGGERS):
+                        # hard-coded feature list: reply directly, no worker
+                        if enqueue(msg):
+                            with lock:
+                                queue = [m for m in load_json(QUEUE_FILE, [])
+                                         if m.get("id") != dedup_key(msg)]
+                                save_json(QUEUE_FILE, queue)
+                                state = load_json(STATE_FILE, {})
+                                rec = state.get(msg["openid"],
+                                                {"window_start": time.time(), "sent": 0})
+                                rec["sent"] = rec.get("sent", 0) + 1
+                                state[msg["openid"]] = rec
+                                save_json(STATE_FILE, state)
+                            try:
+                                send_customer_text(msg["openid"], FEATURE_TEXT)
+                            except Exception:
+                                pass
+                    else:
+                        enqueue(msg)
             except Exception:
                 pass
             # passive-reply "success" immediately; real reply goes via API
