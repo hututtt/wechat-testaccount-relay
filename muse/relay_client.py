@@ -16,6 +16,7 @@ Usage:
   relay_client.py history <openid>        (recent guest conversation)
   relay_client.py log <openid> <role>     (append turn, content on stdin)
   relay_client.py ack <id> [id...]
+  relay_client.py download-media <media_id> <outfile>
 """
 import base64
 import hashlib
@@ -108,6 +109,13 @@ def main():
             with open(path, "a") as f:
                 f.write(json.dumps(turn, ensure_ascii=False) + "\n")
             print(json.dumps({"ok": True}))
+    elif cmd == "download-media":
+        media_id, out = sys.argv[2], sys.argv[3]
+        res = call(f"/api/media?media_id={media_id}")
+        with open(out, "wb") as f:
+            f.write(base64.b64decode(res["data_base64"]))
+        print(json.dumps({"ok": True, "content_type": res.get("content_type"),
+                          "bytes": len(res["data_base64"]) * 3 // 4}))
     elif cmd == "ack":
         print(json.dumps(call("/api/ack", {"ids": sys.argv[2:]}), ensure_ascii=False))
     else:

@@ -158,6 +158,20 @@ def wx_get(path):
         return json.loads(resp.read())
 
 
+def download_media(media_id):
+    """Fetch temporary media (e.g. a guest voice message) from WeChat."""
+    token = stable_token()
+    req = urllib.request.Request(
+        f"https://api.weixin.qq.com/cgi-bin/media/get?access_token={token}"
+        f"&media_id={media_id}")
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = resp.read()
+        ctype = resp.headers.get("Content-Type", "application/octet-stream")
+    if "json" in ctype:
+        raise RuntimeError(f"media/get failed: {data[:200]!r}")
+    return data, ctype
+
+
 def wx_post(path, payload):
     token = stable_token()
     sep = "&" if "?" in path else "?"
@@ -274,6 +288,20 @@ class Handler(BaseHTTPRequestHandler):
                 keep = {k: info.get(k) for k in
                         ("openid", "nickname", "headimgurl", "subscribe", "subscribe_time")}
                 self._send(200, json.dumps(keep, ensure_ascii=False))
+            except Exception as exc:
+                self._send(502, json.dumps({"error": str(exc)}))
+        elif parsed.path == "/api/media":
+            if not self._authed():
+                return self._send(401, json.dumps({"error": "unauthorized"}))
+            media_id = params.get("media_id", [""])[0]
+            if not media_id:
+                return self._send(400, json.dumps({"error": "media_id required"}))
+            try:
+                data, ctype = download_media(media_id)
+                self._send(200, json.dumps({
+                    "content_type": ctype,
+                    "data_base64": base64.b64encode(data).decode(),
+                }))
             except Exception as exc:
                 self._send(502, json.dumps({"error": str(exc)}))
         elif parsed.path == "/api/pending":
