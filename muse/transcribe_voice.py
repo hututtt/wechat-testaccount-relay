@@ -38,7 +38,7 @@ def main():
              "-ar", "16000", "-ac", "1", wav],
             check=True)
         model = WhisperModel(
-            "small", device="cpu", compute_type="int8",
+            "medium", device="cpu", compute_type="int8",
             download_root=os.path.expanduser("~/workspace/models"))
         segments, _info = model.transcribe(load_wav_samples(wav), language="zh", vad_filter=False, temperature=0, beam_size=5, initial_prompt="以下是普通话的句子。")
         text = "".join(seg.text for seg in segments).strip()
