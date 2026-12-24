@@ -116,6 +116,14 @@ def main():
             f.write(base64.b64decode(res["data_base64"]))
         print(json.dumps({"ok": True, "content_type": res.get("content_type"),
                           "bytes": len(res["data_base64"]) * 3 // 4}))
+    elif cmd == "templates":
+        print(json.dumps(call("/api/templates"), ensure_ascii=False))
+    elif cmd == "template":
+        # template <openid> <template_id>  (JSON data object on stdin)
+        data = json.loads(sys.stdin.read())
+        print(json.dumps(call("/api/template", {
+            "openid": sys.argv[2], "template_id": sys.argv[3], "data": data,
+        }), ensure_ascii=False))
     elif cmd == "ack":
         print(json.dumps(call("/api/ack", {"ids": sys.argv[2:]}), ensure_ascii=False))
     else:

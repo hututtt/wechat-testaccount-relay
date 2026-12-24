@@ -304,6 +304,14 @@ class Handler(BaseHTTPRequestHandler):
                 }))
             except Exception as exc:
                 self._send(502, json.dumps({"error": str(exc)}))
+        elif parsed.path == "/api/templates":
+            if not self._authed():
+                return self._send(401, json.dumps({"error": "unauthorized"}))
+            try:
+                result = wx_get("/cgi-bin/template/get_all_private_template")
+                self._send(200, json.dumps(result, ensure_ascii=False))
+            except Exception as exc:
+                self._send(502, json.dumps({"error": str(exc)}))
         elif parsed.path == "/api/pending":
             if not self._authed():
                 return self._send(401, json.dumps({"error": "unauthorized"}))
@@ -377,6 +385,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"error": "bad payload"}))
             try:
                 result = wx_post("/cgi-bin/menu/create", menu)
+                self._send(200, json.dumps(result, ensure_ascii=False))
+            except Exception as exc:
+                self._send(502, json.dumps({"error": str(exc)}))
+        elif parsed.path == "/api/template":
+            # Template messages are not bound by the 48h/5 customer-service
+            # window; they can reach any follower anytime.
+            if not self._authed():
+                return self._send(401, json.dumps({"error": "unauthorized"}))
+            try:
+                payload = json.loads(raw)
+                body = {"touser": payload["openid"],
+                        "template_id": payload["template_id"],
+                        "data": payload["data"]}
+                if payload.get("url"):
+                    body["url"] = payload["url"]
+            except Exception:
+                return self._send(400, json.dumps({"error": "bad payload"}))
+            try:
+                result = wx_post("/cgi-bin/message/template/send", body)
                 self._send(200, json.dumps(result, ensure_ascii=False))
             except Exception as exc:
                 self._send(502, json.dumps({"error": str(exc)}))
